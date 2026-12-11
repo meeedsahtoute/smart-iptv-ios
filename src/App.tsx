@@ -31,7 +31,7 @@ import {
 } from './services/xtreamApi';
 import { parseM3uPlaylist } from './services/m3uParser';
 import { httpGetText } from './services/http';
-import { resolveActiveCode } from './services/activeCode';
+import { normalizeActiveCode, resolveActiveCode } from './services/activeCode';
 import { LoginScreen, LoginSubmission } from './components/LoginScreen';
 import { ChannelBrowser } from './components/ChannelBrowser';
 import { SeriesModal } from './components/SeriesModal';
@@ -135,8 +135,9 @@ export default function App() {
       let profile: SavedProfile;
 
       if (payload.mode === 'active_code') {
+        const normalizedCode = normalizeActiveCode(payload.activeCode || '');
         const resolved = await resolveActiveCode(
-          payload.activeCode || '',
+          normalizedCode,
           payload.activationEndpoint
         );
         profile = {
@@ -144,9 +145,9 @@ export default function App() {
           name:
             payload.profileName ||
             resolved.label ||
-            `Smart+ ${payload.activeCode?.toUpperCase()}`,
+            `Smart+ ${normalizedCode}`,
           type: 'active_code',
-          activeCode: payload.activeCode?.toUpperCase(),
+          activeCode: normalizedCode,
           activationEndpoint: payload.activationEndpoint,
           deviceId: resolved.device.deviceId,
           macAddress: resolved.device.macAddress,

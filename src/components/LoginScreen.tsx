@@ -17,8 +17,11 @@ import {
   Check,
   ArrowLeft,
   PlayCircle,
+  Save,
+  Link2,
 } from 'lucide-react';
 import { ActiveCodeMapping, ProfileType, SavedProfile } from '../types/iptv';
+import { normalizeActiveCode } from '../services/activeCode';
 import {
   deleteCodeMapping,
   getCodeMappings,
@@ -80,11 +83,16 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   // Active Code state
   const [activeCode, setActiveCode] = useState('');
   const [codeProfileName, setCodeProfileName] = useState('');
-  const [showEndpointConfig, setShowEndpointConfig] = useState(false);
   const [activationEndpoint, setActivationEndpoint] = useState(() =>
     getSavedActivationEndpoint()
   );
   const [mappings, setMappings] = useState<ActiveCodeMapping[]>(() => getCodeMappings());
+  const [showEndpointConfig, setShowEndpointConfig] = useState(() => {
+    const savedEndpoint = getSavedActivationEndpoint();
+    const hasLiveEndpoint = Boolean(savedEndpoint && !savedEndpoint.includes('smartiptv.local'));
+    return getCodeMappings().length === 0 && !hasLiveEndpoint;
+  });
+  const [endpointSavedMsg, setEndpointSavedMsg] = useState(false);
 
   // Manual code mapping form
   const [mapCode, setMapCode] = useState('');
@@ -93,7 +101,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [mapServerUrl, setMapServerUrl] = useState('');
   const [mapUser, setMapUser] = useState('');
   const [mapPass, setMapPass] = useState('');
+  const [showMapPass, setShowMapPass] = useState(false);
   const [mapM3uUrl, setMapM3uUrl] = useState('');
+  const [mapFeedback, setMapFeedback] = useState<{
+    type: 'error' | 'success';
+    text: string;
+  } | null>(null);
 
   // Xtream state
   const [xtreamLabel, setXtreamLabel] = useState('');
@@ -118,16 +131,42 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     }
   };
 
-  const handleSaveMapping = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!mapCode.trim()) return;
-    if (mapMode === 'xtream' && (!mapServerUrl.trim() || !mapUser.trim() || !mapPass.trim())) {
-      return;
+  const handleSaveEndpoint = () => {
+    setSavedActivationEndpoint(activationEndpoint);
+    setEndpointSavedMsg(true);
+    setTimeout(() => setEndpointSavedMsg(false), 2000);
+  };
+
+  const handleToggleEndpointConfig = () => {
+    setShowEndpointConfig((prev) => {
+      const next = !prev;
+      if (next && !mapCode.trim() && activeCode.trim()) {
+        setMapCode(normalizeActiveCode(activeCode));
+      }
+      return next;
+    });
+  };
+
+  const persistMappingFromForm = (): string | null => {
+    const normalized = normalizeActiveCode(mapCode || activeCode);
+    if (!normalized) {
+      setMapFeedback({ type: 'error', text: 'Enter the Active Code (e.g. 15-digit code) to bind.' });
+      return null;
     }
-    if (mapMode === 'm3u' && !mapM3uUrl.trim()) return;
+    if (mapMode === 'xtream' && (!mapServerUrl.trim() || !mapUser.trim() || !mapPass.trim())) {
+      setMapFeedback({
+        type: 'error',
+        text: 'Enter Xtream Server URL, Username, and Password.',
+      });
+      return null;
+    }
+    if (mapMode === 'm3u' && !mapM3uUrl.trim()) {
+      setMapFeedback({ type: 'error', text: 'Enter the M3U / M3U8 Playlist URL.' });
+      return null;
+    }
 
     const updated = saveCodeMapping({
-      code: mapCode.trim().toUpperCase(),
+      code: normalized,
       label: mapLabel.trim() || undefined,
       mode: mapMode,
       serverUrl: mapMode === 'xtream' ? mapServerUrl.trim() : undefined,
@@ -136,13 +175,35 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       m3uUrl: mapMode === 'm3u' ? mapM3uUrl.trim() : undefined,
     });
     setMappings(updated);
-    setActiveCode(mapCode.trim().toUpperCase());
+    setActiveCode(normalized);
     setMapCode('');
     setMapLabel('');
     setMapServerUrl('');
     setMapUser('');
     setMapPass('');
     setMapM3uUrl('');
+    setMapFeedback({
+      type: 'success',
+      text: `Saved mapping for code ${normalized}.`,
+    });
+    return normalized;
+  };
+
+  const handleSaveMapping = (e?: React.FormEvent) => {
+    e?.preventDefault();
+    persistMappingFromForm();
+  };
+
+  const handleSaveAndConnectMapping = () => {
+    const normalized = persistMappingFromForm();
+    if (!normalized) return;
+    setSavedActivationEndpoint(activationEndpoint);
+    onSubmit({
+      mode: 'active_code',
+      profileName: codeProfileName.trim() || mapLabel.trim() || undefined,
+      activeCode: normalized,
+      activationEndpoint: activationEndpoint.trim(),
+    });
   };
 
   const handleDeleteMapping = (code: string) => {
@@ -152,11 +213,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const handleSubmitForm = (e: React.FormEvent) => {
     e.preventDefault();
     if (activeTab === 'active_code') {
+      const normalizedCode = normalizeActiveCode(activeCode);
+      setActiveCode(normalizedCode);
       setSavedActivationEndpoint(activationEndpoint);
       onSubmit({
         mode: 'active_code',
         profileName: codeProfileName.trim() || undefined,
-        activeCode: activeCode.trim(),
+        activeCode: normalizedCode,
         activationEndpoint: activationEndpoint.trim(),
       });
     } else if (activeTab === 'xtream') {
@@ -340,18 +403,20 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                     Smart+ / Smart X2 Active Code
                   </label>
                   <span className="text-[11px] text-cyan-400 font-mono">
-                    ID: {device.deviceId}
+                    {normalizeActiveCode(activeCode).length > 0
+                      ? `${normalizeActiveCode(activeCode).length} chars`
+                      : `ID: ${device.deviceId}`}
                   </span>
                 </div>
                 <input
                   type="text"
                   value={activeCode}
-                  onChange={(e) => setActiveCode(e.target.value.toUpperCase())}
-                  placeholder="e.g. 8842-9910 or SMART2026"
+                  onChange={(e) => setActiveCode(normalizeActiveCode(e.target.value))}
+                  placeholder="Enter 15-digit code (spaces/dashes auto-stripped)"
                   autoCapitalize="characters"
                   autoCorrect="off"
                   spellCheck={false}
-                  className="w-full min-h-[52px] rounded-xl bg-slate-950 border border-white/15 px-4 text-center text-lg font-mono font-bold tracking-[0.18em] text-white placeholder:text-slate-600 placeholder:tracking-normal placeholder:font-sans placeholder:text-sm focus:border-cyan-400 focus:outline-none"
+                  className="w-full min-h-[52px] rounded-xl bg-slate-950 border border-white/15 px-4 text-center text-lg font-mono font-bold tracking-[0.14em] text-white placeholder:text-slate-600 placeholder:tracking-normal placeholder:font-sans placeholder:text-xs focus:border-cyan-400 focus:outline-none"
                 />
               </div>
 
@@ -368,19 +433,27 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 />
               </div>
 
-              {/* Expandable Server / Activation Endpoint Configuration */}
-              <div className="rounded-xl bg-slate-950/70 border border-white/10 overflow-hidden">
+              {/* Prominent Server / Activation Endpoint & Local Code Map */}
+              <div className="rounded-xl bg-slate-950/75 border border-cyan-500/25 overflow-hidden">
                 <button
                   type="button"
-                  onClick={() => setShowEndpointConfig((v) => !v)}
-                  className="w-full min-h-[44px] px-3.5 py-2.5 flex items-center justify-between text-xs font-medium text-slate-300"
+                  onClick={handleToggleEndpointConfig}
+                  className="w-full min-h-[46px] px-3.5 py-2.5 flex items-center justify-between text-xs font-semibold text-cyan-200 bg-cyan-500/5"
                 >
-                  <span>Server / Activation Endpoint &amp; Local Code Map</span>
-                  {showEndpointConfig ? (
-                    <ChevronUp className="h-4 w-4 text-slate-400" />
-                  ) : (
-                    <ChevronDown className="h-4 w-4 text-slate-400" />
-                  )}
+                  <span className="flex items-center gap-2">
+                    <Link2 className="h-4 w-4 text-cyan-400 shrink-0" />
+                    <span>Activation Endpoint &amp; Bind 15-Digit Code</span>
+                  </span>
+                  <span className="flex items-center gap-2">
+                    <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-slate-900 border border-white/10 text-slate-300">
+                      {mappings.length} bound
+                    </span>
+                    {showEndpointConfig ? (
+                      <ChevronUp className="h-4 w-4 text-cyan-400" />
+                    ) : (
+                      <ChevronDown className="h-4 w-4 text-cyan-400" />
+                    )}
+                  </span>
                 </button>
 
                 {showEndpointConfig && (
@@ -389,18 +462,40 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                       <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
                         Activation API Endpoint URL
                       </label>
-                      <input
-                        type="url"
-                        value={activationEndpoint}
-                        onChange={(e) => setActivationEndpoint(e.target.value)}
-                        placeholder="https://your-panel.com/api/activate"
-                        autoCapitalize="none"
-                        autoCorrect="off"
-                        className="w-full min-h-[42px] rounded-lg bg-slate-900 border border-white/10 px-3 text-xs font-mono text-slate-200 placeholder:text-slate-600 focus:border-cyan-400 focus:outline-none"
-                      />
-                      <p className="mt-1 text-[11px] text-slate-500">
+                      <div className="flex gap-2">
+                        <input
+                          type="url"
+                          value={activationEndpoint}
+                          onChange={(e) => setActivationEndpoint(e.target.value)}
+                          placeholder="https://your-panel.com/api/activate"
+                          autoCapitalize="none"
+                          autoCorrect="off"
+                          className="flex-1 min-w-0 min-h-[42px] rounded-lg bg-slate-900 border border-white/10 px-3 text-xs font-mono text-slate-200 placeholder:text-slate-600 focus:border-cyan-400 focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleSaveEndpoint}
+                          className="min-h-[42px] px-3 rounded-lg bg-slate-800 border border-white/15 text-xs font-semibold text-cyan-300 flex items-center gap-1.5 shrink-0 active:scale-95 transition"
+                        >
+                          {endpointSavedMsg ? (
+                            <>
+                              <Check className="h-3.5 w-3.5 text-emerald-400" />
+                              <span className="text-emerald-300">Saved</span>
+                            </>
+                          ) : (
+                            <>
+                              <Save className="h-3.5 w-3.5" />
+                              <span>Save</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                      <p className="mt-1.5 text-[11px] text-slate-500 leading-relaxed">
                         Sends <code className="text-slate-300">{`{ code, mac, device_id }`}</code>{' '}
-                        and resolves Xtream credentials or an M3U URL.
+                        and parses flexible JSON fields (<code className="text-slate-400">url/server_url/host</code>,{' '}
+                        <code className="text-slate-400">user/username</code>,{' '}
+                        <code className="text-slate-400">pass/password</code>, or{' '}
+                        <code className="text-slate-400">m3u/playlist_url</code>).
                       </p>
                     </div>
 
@@ -408,29 +503,38 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                     <div className="border-t border-white/10 pt-3">
                       <div className="flex items-center justify-between mb-2">
                         <span className="text-[11px] font-semibold uppercase tracking-wider text-cyan-300">
-                          Manual Code-to-Credentials Mapping
+                          Bind Code to Xtream / M3U Locally
                         </span>
-                        <span className="text-[11px] text-slate-500">
-                          {mappings.length} bound
-                        </span>
+                        {activeCode && mapCode !== activeCode && (
+                          <button
+                            type="button"
+                            onClick={() => setMapCode(normalizeActiveCode(activeCode))}
+                            className="text-[11px] font-medium text-cyan-400 hover:underline"
+                          >
+                            Use {normalizeActiveCode(activeCode)}
+                          </button>
+                        )}
                       </div>
 
-                      <div className="flex flex-col gap-2 rounded-xl bg-slate-900/70 p-2.5 border border-white/5">
-                        <div className="grid grid-cols-2 gap-2">
+                      <div className="flex flex-col gap-2.5 rounded-xl bg-slate-900/75 p-3 border border-white/5">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                           <input
                             type="text"
                             value={mapCode}
-                            onChange={(e) => setMapCode(e.target.value.toUpperCase())}
-                            placeholder="Code (e.g. PRO99)"
-                            className="min-h-[38px] rounded-lg bg-slate-950 border border-white/10 px-2.5 text-xs font-mono text-white placeholder:text-slate-600 focus:border-cyan-400 focus:outline-none"
+                            onChange={(e) => setMapCode(normalizeActiveCode(e.target.value))}
+                            placeholder="15-digit or custom code"
+                            autoCapitalize="characters"
+                            autoCorrect="off"
+                            spellCheck={false}
+                            className="min-h-[42px] rounded-lg bg-slate-950 border border-white/10 px-3 text-xs font-mono text-white placeholder:text-slate-600 focus:border-cyan-400 focus:outline-none"
                           />
                           <select
                             value={mapMode}
                             onChange={(e) => setMapMode(e.target.value as 'xtream' | 'm3u')}
-                            className="min-h-[38px] rounded-lg bg-slate-950 border border-white/10 px-2.5 text-xs text-slate-200 focus:border-cyan-400 focus:outline-none"
+                            className="min-h-[42px] rounded-lg bg-slate-950 border border-white/10 px-3 text-xs text-slate-200 focus:border-cyan-400 focus:outline-none"
                           >
-                            <option value="xtream">Resolve to Xtream</option>
-                            <option value="m3u">Resolve to M3U URL</option>
+                            <option value="xtream">Bind to Xtream Credentials</option>
+                            <option value="m3u">Bind to M3U URL</option>
                           </select>
                         </div>
 
@@ -439,7 +543,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                           value={mapLabel}
                           onChange={(e) => setMapLabel(e.target.value)}
                           placeholder="Display Label (optional)"
-                          className="min-h-[38px] rounded-lg bg-slate-950 border border-white/10 px-2.5 text-xs text-white placeholder:text-slate-600 focus:border-cyan-400 focus:outline-none"
+                          className="min-h-[40px] rounded-lg bg-slate-950 border border-white/10 px-3 text-xs text-white placeholder:text-slate-600 focus:border-cyan-400 focus:outline-none"
                         />
 
                         {mapMode === 'xtream' ? (
@@ -449,23 +553,41 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                               value={mapServerUrl}
                               onChange={(e) => setMapServerUrl(e.target.value)}
                               placeholder="http://server.example.com:8080"
-                              className="min-h-[38px] rounded-lg bg-slate-950 border border-white/10 px-2.5 text-xs text-white placeholder:text-slate-600 focus:border-cyan-400 focus:outline-none"
+                              autoCapitalize="none"
+                              autoCorrect="off"
+                              className="min-h-[40px] rounded-lg bg-slate-950 border border-white/10 px-3 text-xs text-white placeholder:text-slate-600 focus:border-cyan-400 focus:outline-none"
                             />
-                            <div className="grid grid-cols-2 gap-2">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                               <input
                                 type="text"
                                 value={mapUser}
                                 onChange={(e) => setMapUser(e.target.value)}
                                 placeholder="Username"
-                                className="min-h-[38px] rounded-lg bg-slate-950 border border-white/10 px-2.5 text-xs text-white placeholder:text-slate-600 focus:border-cyan-400 focus:outline-none"
+                                autoCapitalize="none"
+                                autoCorrect="off"
+                                className="min-h-[40px] rounded-lg bg-slate-950 border border-white/10 px-3 text-xs text-white placeholder:text-slate-600 focus:border-cyan-400 focus:outline-none"
                               />
-                              <input
-                                type="password"
-                                value={mapPass}
-                                onChange={(e) => setMapPass(e.target.value)}
-                                placeholder="Password"
-                                className="min-h-[38px] rounded-lg bg-slate-950 border border-white/10 px-2.5 text-xs text-white placeholder:text-slate-600 focus:border-cyan-400 focus:outline-none"
-                              />
+                              <div className="relative">
+                                <input
+                                  type={showMapPass ? 'text' : 'password'}
+                                  value={mapPass}
+                                  onChange={(e) => setMapPass(e.target.value)}
+                                  placeholder="Password"
+                                  className="w-full min-h-[40px] rounded-lg bg-slate-950 border border-white/10 pl-3 pr-9 text-xs text-white placeholder:text-slate-600 focus:border-cyan-400 focus:outline-none"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => setShowMapPass((v) => !v)}
+                                  className="absolute right-1 top-1/2 -translate-y-1/2 h-8 w-8 rounded-md flex items-center justify-center text-slate-400 hover:text-slate-200"
+                                  aria-label={showMapPass ? 'Hide password' : 'Show password'}
+                                >
+                                  {showMapPass ? (
+                                    <EyeOff className="h-3.5 w-3.5" />
+                                  ) : (
+                                    <Eye className="h-3.5 w-3.5" />
+                                  )}
+                                </button>
+                              </div>
                             </div>
                           </>
                         ) : (
@@ -474,18 +596,43 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                             value={mapM3uUrl}
                             onChange={(e) => setMapM3uUrl(e.target.value)}
                             placeholder="http://example.com/playlist.m3u8"
-                            className="min-h-[38px] rounded-lg bg-slate-950 border border-white/10 px-2.5 text-xs text-white placeholder:text-slate-600 focus:border-cyan-400 focus:outline-none"
+                            autoCapitalize="none"
+                            autoCorrect="off"
+                            className="min-h-[40px] rounded-lg bg-slate-950 border border-white/10 px-3 text-xs text-white placeholder:text-slate-600 focus:border-cyan-400 focus:outline-none"
                           />
                         )}
 
-                        <button
-                          type="button"
-                          onClick={handleSaveMapping}
-                          className="min-h-[38px] rounded-lg bg-cyan-500/15 border border-cyan-500/30 text-cyan-300 text-xs font-semibold flex items-center justify-center gap-1.5 active:scale-95 transition"
-                        >
-                          <Plus className="h-3.5 w-3.5" />
-                          Save Local Code Mapping
-                        </button>
+                        {mapFeedback && (
+                          <p
+                            className={`text-[11px] rounded-lg px-2.5 py-1.5 border ${
+                              mapFeedback.type === 'error'
+                                ? 'bg-rose-500/10 border-rose-500/30 text-rose-200'
+                                : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
+                            }`}
+                          >
+                            {mapFeedback.text}
+                          </p>
+                        )}
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleSaveMapping()}
+                            className="min-h-[42px] rounded-lg bg-slate-800 border border-white/15 text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5 active:scale-95 transition"
+                          >
+                            <Plus className="h-3.5 w-3.5 text-cyan-400" />
+                            <span>Save Code</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isLoading}
+                            onClick={handleSaveAndConnectMapping}
+                            className="min-h-[42px] rounded-lg bg-cyan-500/20 border border-cyan-400/40 text-cyan-200 text-xs font-semibold flex items-center justify-center gap-1.5 active:scale-95 disabled:opacity-50 transition"
+                          >
+                            <PlayCircle className="h-3.5 w-3.5 text-cyan-300" />
+                            <span>Save &amp; Connect</span>
+                          </button>
+                        </div>
                       </div>
 
                       {mappings.length > 0 && (
@@ -503,13 +650,14 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                                 <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
                                 <span className="font-mono font-bold text-white">{m.code}</span>
                                 <span className="text-slate-400 truncate">
-                                  ({m.mode === 'xtream' ? m.serverUrl : 'M3U'})
+                                  ({m.label || (m.mode === 'xtream' ? m.serverUrl : 'M3U')})
                                 </span>
                               </button>
                               <button
                                 type="button"
                                 onClick={() => handleDeleteMapping(m.code)}
                                 className="text-slate-500 hover:text-rose-400 p-1"
+                                aria-label={`Delete mapping ${m.code}`}
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
                               </button>

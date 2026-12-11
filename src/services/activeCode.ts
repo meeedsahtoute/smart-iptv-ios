@@ -17,20 +17,85 @@ interface RawActivationResponse {
   message?: string;
   error?: string;
   data?: RawActivationResponse;
+  result?: RawActivationResponse;
+  response?: RawActivationResponse;
+  payload?: RawActivationResponse;
+  credentials?: RawActivationResponse;
+  xtream?: RawActivationResponse;
   server_url?: string;
   serverUrl?: string;
   host?: string;
   url?: string;
+  server?: string;
+  domain?: string;
+  dns?: string;
+  portal?: string;
   username?: string;
   user?: string;
+  login?: string;
   password?: string;
   pass?: string;
+  pwd?: string;
+  m3u?: string;
+  m3u8?: string;
   m3u_url?: string;
   m3uUrl?: string;
+  m3u8_url?: string;
+  m3u_link?: string;
+  playlist?: string;
   playlist_url?: string;
   playlistUrl?: string;
   label?: string;
   name?: string;
+}
+
+/**
+ * Normalizes active codes (including 15-digit Smart+ numeric codes) by stripping
+ * whitespace and dashes and uppercasing alphanumeric characters.
+ */
+export function normalizeActiveCode(raw: string): string {
+  return raw.replace(/[\s-]+/g, '').trim().toUpperCase();
+}
+
+function unwrapPayload(raw: unknown): RawActivationResponse {
+  let current: unknown = raw;
+
+  if (typeof current === 'string') {
+    try {
+      current = JSON.parse(current);
+    } catch {
+      return {};
+    }
+  }
+
+  if (Array.isArray(current)) {
+    current = current[0] ?? {};
+  }
+
+  if (!current || typeof current !== 'object') {
+    return {};
+  }
+
+  const obj = current as RawActivationResponse;
+  const nested =
+    obj.data ?? obj.result ?? obj.response ?? obj.payload ?? obj.credentials ?? obj.xtream;
+
+  if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
+    return { ...obj, ...nested };
+  }
+
+  return obj;
+}
+
+function looksLikePlaylistUrl(candidate: string): boolean {
+  const lower = candidate.toLowerCase();
+  return (
+    lower.includes('.m3u') ||
+    lower.includes('get.php') ||
+    lower.includes('type=m3u') ||
+    lower.includes('output=mpegts') ||
+    lower.includes('output=hls')
+  );
 }
 
 function extractResolvedPayload(
@@ -39,17 +104,35 @@ function extractResolvedPayload(
   source: 'local_mapping' | 'remote_endpoint',
   fallbackCode: string
 ): ActiveCodeResolution {
-  const payload = raw.data && typeof raw.data === 'object' ? raw.data : raw;
+  const payload = unwrapPayload(raw);
 
   if (payload.error) {
-    throw new Error(payload.error);
+    throw new Error(String(payload.error));
   }
 
-  const m3uUrl =
-    payload.m3u_url || payload.m3uUrl || payload.playlist_url || payload.playlistUrl;
-  const serverUrl = payload.server_url || payload.serverUrl || payload.host || payload.url;
-  const username = payload.username || payload.user;
-  const password = payload.password || payload.pass;
+  const explicitM3u =
+    payload.m3u ||
+    payload.m3u_url ||
+    payload.m3uUrl ||
+    payload.m3u8 ||
+    payload.m3u8_url ||
+    payload.m3u_link ||
+    payload.playlist_url ||
+    payload.playlistUrl ||
+    payload.playlist;
+
+  const serverUrl =
+    payload.server_url ||
+    payload.serverUrl ||
+    payload.host ||
+    payload.url ||
+    payload.server ||
+    payload.domain ||
+    payload.dns ||
+    payload.portal;
+
+  const username = payload.username || payload.user || payload.login;
+  const password = payload.password || payload.pass || payload.pwd;
 
   if (serverUrl && username && password) {
     return {
@@ -57,20 +140,24 @@ function extractResolvedPayload(
       mode: 'xtream',
       label: payload.label || payload.name || `Smart+ ${fallbackCode}`,
       xtream: {
-        serverUrl: normalizeServerUrl(serverUrl),
-        username: String(username),
-        password: String(password),
+        serverUrl: normalizeServerUrl(String(serverUrl)),
+        username: String(username).trim(),
+        password: String(password).trim(),
       },
       device,
     };
   }
 
-  if (m3uUrl) {
+  const resolvedM3u =
+    explicitM3u ||
+    (serverUrl && looksLikePlaylistUrl(String(serverUrl)) ? serverUrl : undefined);
+
+  if (resolvedM3u) {
     return {
       source,
       mode: 'm3u',
       label: payload.label || payload.name || `Smart+ ${fallbackCode}`,
-      m3uUrl: String(m3uUrl).trim(),
+      m3uUrl: String(resolvedM3u).trim(),
       device,
     };
   }
@@ -114,15 +201,17 @@ export async function resolveActiveCode(
   rawCode: string,
   activationEndpoint?: string
 ): Promise<ActiveCodeResolution> {
-  const code = rawCode.trim().toUpperCase();
+  const code = normalizeActiveCode(rawCode);
   if (!code) {
     throw new Error('Please enter an Active Code.');
   }
 
   const device = getOrCreateDeviceIdentity();
 
-  // 1. Check built-in local code-to-credentials mappings first
-  const localMatch = getCodeMappings().find((m) => m.code.toUpperCase() === code);
+  // 1. Check built-in local code-to-credentials mappings first (normalized comparison)
+  const localMatch = getCodeMappings().find(
+    (m) => normalizeActiveCode(m.code) === code
+  );
   if (localMatch) {
     return resolveFromMapping(localMatch, device);
   }
@@ -131,7 +220,7 @@ export async function resolveActiveCode(
   const endpoint = (activationEndpoint || '').trim();
   if (!endpoint || endpoint.includes('smartiptv.local')) {
     throw new Error(
-      'Code not found in local mappings and no live Activation Endpoint URL is configured. Expand "Server / Activation Endpoint" below to enter your provider endpoint or bind this code manually.'
+      'Code not found in Local Code Map and no live Activation Endpoint URL is configured. Use "Bind Code to Xtream / M3U" below to link this code directly to your credentials, or enter your activation endpoint URL.'
     );
   }
 

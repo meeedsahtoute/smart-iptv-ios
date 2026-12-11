@@ -119,21 +119,29 @@ export function pushProfileRecent(profileId: string, itemId: string): string[] {
   return updated;
 }
 
+function normalizeCodeKey(code: string): string {
+  return code.replace(/[\s-]+/g, '').trim().toUpperCase();
+}
+
 export function getCodeMappings(): ActiveCodeMapping[] {
   return safeReadJson<ActiveCodeMapping[]>(KEYS.CODE_MAPPINGS, []);
 }
 
 export function saveCodeMapping(mapping: ActiveCodeMapping): ActiveCodeMapping[] {
-  const normalizedCode = mapping.code.trim().toUpperCase();
-  const list = getCodeMappings().filter((m) => m.code.toUpperCase() !== normalizedCode);
+  const normalizedCode = normalizeCodeKey(mapping.code);
+  const list = getCodeMappings().filter(
+    (m) => normalizeCodeKey(m.code) !== normalizedCode
+  );
   const updated = [{ ...mapping, code: normalizedCode }, ...list];
   safeWriteJson(KEYS.CODE_MAPPINGS, updated);
   return updated;
 }
 
 export function deleteCodeMapping(code: string): ActiveCodeMapping[] {
-  const normalized = code.trim().toUpperCase();
-  const updated = getCodeMappings().filter((m) => m.code.toUpperCase() !== normalized);
+  const normalized = normalizeCodeKey(code);
+  const updated = getCodeMappings().filter(
+    (m) => normalizeCodeKey(m.code) !== normalized
+  );
   safeWriteJson(KEYS.CODE_MAPPINGS, updated);
   return updated;
 }
